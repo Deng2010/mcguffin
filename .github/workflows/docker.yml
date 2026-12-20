@@ -13,8 +13,11 @@
 #   - workflow_dispatch → 手动触发，用于重新同步 :stable（不改动镜像内容）
 #
 # 滚动标签 :stable：
-#   - 永远指向「最新正式 release」(v*.*.*) 的多架构镜像，由 merge job 在每次
-#     release tag / main 推送时同步（取 semver 最大者，乱序推 tag 不会回退）。
+#   - 永远指向「最新正式 release」(v*.*.*) 的多架构镜像，只在 release tag
+#     推送或 workflow_dispatch 时由 merge job 同步（取 semver 最大者）。
+#   - push main 只更新 :latest，不改 :stable：发版时 main 与 tag 通常一起推送，
+#     两个 Docker run 并发，而 main run 看到的 release 列表可能还没有刚创建的
+#     新 release（draft），会把 :stable 覆盖回旧版本。
 #   - 正式站 docker compose 用 :stable 部署，watchtower 通过该标签的 digest
 #     变化实现自动升级；:latest 是 main 分支的开发构建，正式站不使用。
 #
@@ -188,6 +191,10 @@ jobs:
       # digest 变化自动升级。这里把它指向 semver 最大的正式 release，所以即使
       # tag 乱序推送，:stable 也只会前进、不会回退。
       - name: 🏷️ Sync `stable` to newest release
+        # 仅 tag 推送 / 手动触发时同步 :stable。push main 与 push tag 常同时发生，
+        # 若 main run 也同步 :stable，它可能读不到刚创建的新 release，把 :stable
+        # 写回旧版本，覆盖掉并发完成的 tag run 的结果。
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
