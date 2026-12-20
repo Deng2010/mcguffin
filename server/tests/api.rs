@@ -970,6 +970,155 @@ async fn test_resubmit_returned_problem() {
     assert!(p.remark.is_none());
 }
 
+/// A reviewer can reopen a returned problem, putting it back into the pending queue.
+#[tokio::test]
+async fn test_reopen_returned_problem() {
+    let state = AppState::new().await;
+    let problem_id = seed_pending_problem(&state, "member1").await;
+    let admin_token = create_session(&state, "admin").await;
+    let app = test_router(state.clone());
+
+    // Reject first (admin) -> returned.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/problems/review/{}/reject", problem_id))
+                .header("Authorization", format!("Bearer {}", admin_token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"reason":"题目描述不够清晰需要补充更多细节。"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    {
+        let problems = state.problems.read().await;
+        let p = problems.get(&problem_id).unwrap();
+        assert_eq!(p.status, "returned");
+        assert!(p.remark.is_some());
+    }
+
+    // Reviewer reopens it -> pending, with the old rejection remark cleared.
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/problems/review/{}/reopen", problem_id))
+                .header("Authorization", format!("Bearer {}", admin_token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(res.into_body(), 1_000_000)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["success"], true);
+
+    let p = state
+        .problems
+        .read()
+        .await
+        .get(&problem_id)
+        .unwrap()
+        .clone();
+    assert_eq!(p.status, "pending");
+    assert!(p.remark.is_none());
+}
+
+/// Reopening a returned problem still requires problem-review permission.
+#[tokio::test]
+async fn test_reopen_returned_problem_requires_permission() {
+    let state = AppState::new().await;
+    state
+        .users
+        .write()
+        .await
+        .insert("member2".to_string(), member_user("member2"));
+    let problem_id = seed_pending_problem(&state, "member2").await;
+    let admin_token = create_session(&state, "admin").await;
+    let app = test_router(state.clone());
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/problems/review/{}/reject", problem_id))
+                .header("Authorization", format!("Bearer {}", admin_token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"reason":"题目描述不够清晰需要补充更多细节。"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let member_token = create_session(&state, "member2").await;
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/problems/review/{}/reopen", problem_id))
+                .header("Authorization", format!("Bearer {}", member_token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(res.into_body(), 1_000_000)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["success"], false);
+    assert_eq!(v["message"], "权限不足");
+    assert_eq!(
+        state.problems.read().await.get(&problem_id).unwrap().status,
+        "returned"
+    );
+}
+
+/// `reopen` is only valid for a problem in the returned state.
+#[tokio::test]
+async fn test_reopen_requires_returned_status() {
+    let state = AppState::new().await;
+    let problem_id = seed_pending_problem(&state, "member1").await;
+    let admin_token = create_session(&state, "admin").await;
+    let app = test_router(state.clone());
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/problems/review/{}/reopen", problem_id))
+                .header("Authorization", format!("Bearer {}", admin_token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(res.into_body(), 1_000_000)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["success"], false);
+    assert!(v["message"].as_str().unwrap().contains("已退回"));
+    assert_eq!(
+        state.problems.read().await.get(&problem_id).unwrap().status,
+        "pending"
+    );
+}
+
 // ============== Author withdraw (self-return) tests ==============
 
 /// 出题人可以撤回答题自己的待审核题目（pending -> returned），无需审核权限；

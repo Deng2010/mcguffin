@@ -165,6 +165,35 @@ function convertTexMathDelimiters(text: string): string {
 }
 
 /**
+ * remark-math only treats `$$` as display math when the delimiter is on a line
+ * of its own. Content such as `前文 $$x$$ 后文` otherwise becomes inline math.
+ * Normalize such occurrences so they are rendered as display formulas.
+ */
+function normalizeBlockMath(text: string): string {
+  return text.replace(
+    /(?<!\\)\$\$([\s\S]*?)(?<!\\)\$\$/g,
+    (match, body: string, offset: number, source: string) => {
+      const lineStart = source.lastIndexOf("\n", offset - 1) + 1;
+      const lineEnd = source.indexOf("\n", offset + match.length);
+      const before = source.slice(lineStart, offset);
+      const after = source.slice(
+        offset + match.length,
+        lineEnd === -1 ? source.length : lineEnd,
+      );
+
+      const tex = body.trim();
+      if (!tex) return match;
+
+      // Keep the surrounding text on its own line, and put the ``$$``
+      // delimiters on separate lines so remark-math recognises display math.
+      const leadingNewline = before.trim() === "" ? "" : "\n";
+      const trailingNewline = after.trim() === "" ? "" : "\n";
+      return `${leadingNewline}$$\n${escapeDollar(tex)}\n$$${trailingNewline}`;
+    },
+  );
+}
+
+/**
  * 只处理代码片段之外的文本，代码块里的 LaTeX 保持原样。
  * （`split` 带捕获组时结果按「文本 / 捕获 / 文本 / ...」交替，奇数下标即代码。）
  */
@@ -172,7 +201,9 @@ export function preprocessTexMath(md: string): string {
   return md
     .split(CODE_SEGMENT_RE)
     .map((part, index) =>
-      index % 2 === 1 ? part : convertTexMathDelimiters(part),
+      index % 2 === 1
+        ? part
+        : normalizeBlockMath(convertTexMathDelimiters(part)),
     )
     .join("");
 }
