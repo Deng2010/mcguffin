@@ -6,7 +6,7 @@
 
 ## 项目概览
 
-**McGuffin** 是算法竞赛出题团队的协作工具。React 18 SPA + Rust/Axum 后端，CP OAuth 认证，SQLite 持久化，带前端插件系统与错误上报。
+**McGuffin** 是算法竞赛出题团队的协作工具。React 19 SPA + Rust/Axum 后端，CP OAuth 认证，SQLite 持久化，带前端插件系统与错误上报。
 
 - 前/后端版本号必须同步（当前 `0.7.1`）
 - 架构：浏览器 → React SPA → Axum API（`/api/v1/` + 兼容层 `/api/`）→ SQLite / CP OAuth
@@ -105,7 +105,7 @@ mcguffin/
 ├── .dockerignore             # Docker 构建上下文排除
 ├── docker-compose.yml        # Docker Compose
 ├── docker-entrypoint.sh      # 容器入口
-├── web/                      # 前端 SPA（React 18 + Vite + TS + Tailwind + zustand）
+├── web/                      # 前端 SPA（React 19 + Vite + TS + Tailwind + zustand）
 │   ├── index.html
 │   ├── package.json          # 依赖与脚本（bun）
 │   ├── tsconfig.json / tsconfig.node.json
@@ -271,7 +271,7 @@ mcguffin/
 ### 技术栈速查
 
 - 后端：axum 0.8、sqlx 0.9（runtime-tokio + sqlite + migrate）、rusqlite 0.32（bundled）、tower-http 0.6（cors/fs/compression/request-id/catch-panic）、chrono、uuid v4、clap 4、reqwest 0.13、toml_edit、tracing。
-- 前端：React 18、Vite 6、TypeScript ~7.0、Tailwind 3、zustand 5、react-router-dom 7、react-markdown + remark/rehype（GFM、KaTeX、Prism）、Vitest 4 + Testing Library。
+- 前端：React 19、Vite 6、TypeScript ~7.0、Tailwind 3、zustand 5、react-router-dom 7、react-markdown + remark/rehype（GFM、KaTeX、Prism）、Vitest 4 + Testing Library。
 
 ---
 
