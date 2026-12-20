@@ -59,7 +59,7 @@ pub(crate) fn load_discussion_emojis(
 /// Format: uuid → { name, permissions: [...] }
 pub(crate) fn load_member_groups(config: &AppConfig) -> HashMap<String, MemberGroup> {
     let mut map = HashMap::new();
-    for (id, fields) in &config.permission_groups {
+    for (id, fields) in &config.permissions.groups {
         let name = fields
             .get("name")
             .and_then(|v| v.as_str())
@@ -189,8 +189,7 @@ pub(crate) fn load_config() -> AppConfig {
         difficulty: std::collections::HashMap::new(),
         discussion_tags: std::collections::HashMap::new(),
         discussion_emojis: std::collections::HashMap::new(),
-        permissions: std::collections::HashMap::new(),
-        permission_groups: std::collections::HashMap::new(),
+        permissions: Default::default(),
     })
 }
 
@@ -223,8 +222,7 @@ mod tests {
             difficulty: HashMap::new(),
             discussion_tags: HashMap::new(),
             discussion_emojis: HashMap::new(),
-            permissions: HashMap::new(),
-            permission_groups: HashMap::new(),
+            permissions: Default::default(),
         };
         let dc = load_difficulty_config(&config);
         assert_eq!(dc.levels.len(), 3); // falls back to Default
@@ -260,8 +258,7 @@ mod tests {
             difficulty: diff,
             discussion_tags: HashMap::new(),
             discussion_emojis: HashMap::new(),
-            permissions: HashMap::new(),
-            permission_groups: HashMap::new(),
+            permissions: Default::default(),
         };
         let dc = load_difficulty_config(&config);
         assert_eq!(dc.levels.len(), 1);
@@ -297,8 +294,7 @@ mod tests {
             difficulty: diff,
             discussion_tags: HashMap::new(),
             discussion_emojis: HashMap::new(),
-            permissions: HashMap::new(),
-            permission_groups: HashMap::new(),
+            permissions: Default::default(),
         };
         let dc = load_difficulty_config(&config);
         assert_eq!(dc.levels.len(), 1);

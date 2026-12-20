@@ -84,10 +84,13 @@ pub struct UpdateConfigPayload {
     #[serde(default)]
     pub discussion_emojis:
         std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+    /// `None` means "not included in this request" — keep the existing value.
+    /// (Other config pages save unrelated sections and must not wipe the
+    /// permission settings.)
     #[serde(default)]
-    pub permissions: std::collections::HashMap<String, Vec<String>>,
+    pub permissions: Option<std::collections::HashMap<String, Vec<String>>>,
     #[serde(default)]
-    pub groups: Vec<serde_json::Value>,
+    pub groups: Option<Vec<serde_json::Value>>,
 }
 
 fn read_config_raw() -> Result<String, String> {
@@ -126,6 +129,85 @@ fn write_config_raw(content: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Replace the `[permissions.roles]` table, preserving explicitly empty role
+/// lists (e.g. a role whose permissions were all unchecked). Empty lists must
+/// be written so they are not mistaken for "missing → use defaults" on load.
+fn write_roles_table(
+    perms_root: &mut toml_edit::Table,
+    roles: &std::collections::HashMap<String, Vec<String>>,
+) {
+    // Drop the legacy flat `[permissions] admin = [...]` keys so the file has
+    // a single source of truth after the next save.
+    let legacy_keys: Vec<String> = perms_root
+        .iter()
+        .filter(|(k, _)| *k != "roles" && *k != "groups")
+        .map(|(k, _)| k.to_string())
+        .collect();
+    for k in legacy_keys {
+        perms_root.remove(&k);
+    }
+    if let Some(roles_t) = perms_root.get_mut("roles").and_then(|s| s.as_table_mut()) {
+        let keys: Vec<String> = roles_t.iter().map(|(k, _)| k.to_string()).collect();
+        for k in keys {
+            roles_t.remove(&k);
+        }
+    }
+    if roles.is_empty() {
+        return;
+    }
+    if perms_root.get("roles").is_none() {
+        perms_root["roles"] = Item::Table(toml_edit::Table::new());
+    }
+    if let Some(roles_t) = perms_root.get_mut("roles").and_then(|s| s.as_table_mut()) {
+        for (role, perms) in roles {
+            let arr =
+                toml_edit::Array::from_iter(perms.iter().map(|p| TomlValue::from(p.as_str())));
+            roles_t[role] = Item::Value(TomlValue::Array(arr));
+        }
+    }
+}
+
+/// Replace the `[permissions.groups]` table from a JSON group list.
+fn write_groups_table(perms_root: &mut toml_edit::Table, groups: &[serde_json::Value]) {
+    if let Some(groups_t) = perms_root.get_mut("groups").and_then(|s| s.as_table_mut()) {
+        let keys: Vec<String> = groups_t.iter().map(|(k, _)| k.to_string()).collect();
+        for k in keys {
+            groups_t.remove(&k);
+        }
+    }
+    if groups.is_empty() {
+        return;
+    }
+    if perms_root.get("groups").is_none() {
+        perms_root["groups"] = Item::Table(toml_edit::Table::new());
+    }
+    if let Some(groups_t) = perms_root.get_mut("groups").and_then(|s| s.as_table_mut()) {
+        for g in groups {
+            let id = g.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let name = g.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let perms = g.get("permissions").and_then(|v| v.as_array());
+            if id.is_empty() || name.is_empty() {
+                continue;
+            }
+            let mut it = toml_edit::InlineTable::new();
+            it.insert("name", toml_edit::Value::from(name));
+            if let Some(arr) = perms {
+                let t_arr = toml_edit::Array::from_iter(
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(toml_edit::Value::from)),
+                );
+                it.insert("permissions", toml_edit::Value::Array(t_arr));
+            } else {
+                it.insert(
+                    "permissions",
+                    toml_edit::Value::Array(toml_edit::Array::new()),
+                );
+            }
+            groups_t[id] = Item::Value(toml_edit::Value::InlineTable(it));
+        }
+    }
+}
+
 /// 将角色默认权限写入 config.toml 的 [permissions.roles]（保留其他配置段）。
 fn write_role_permissions_to_config(
     roles: &std::collections::HashMap<String, Vec<String>>,
@@ -135,21 +217,13 @@ fn write_role_permissions_to_config(
     if doc.get("permissions").is_none() {
         doc["permissions"] = Item::Table(toml_edit::Table::new());
     }
+    let mut roles = roles.clone();
+    crate::types::normalize_role_permissions(&mut roles);
     {
         let perms_root = doc["permissions"]
             .as_table_mut()
             .ok_or_else(|| "配置文件 [permissions] 段格式错误".to_string())?;
-        perms_root["roles"] = Item::Table(toml_edit::Table::new());
-        if let Some(roles_t) = perms_root.get_mut("roles").and_then(|s| s.as_table_mut()) {
-            for (role, perms) in roles {
-                if perms.is_empty() {
-                    continue;
-                }
-                let arr =
-                    toml_edit::Array::from_iter(perms.iter().map(|p| TomlValue::from(p.as_str())));
-                roles_t[role] = Item::Value(TomlValue::Array(arr));
-            }
-        }
+        write_roles_table(perms_root, &roles);
     }
     write_config_raw(&doc.to_string())
 }
@@ -173,78 +247,12 @@ pub(super) async fn sync_groups_to_config(state: &AppState) {
             Ok(d) => d,
             Err(_) => return,
         };
-        // Build a minimal payload with only groups
-        let payload = UpdateConfigPayload {
-            server: ServerSection {
-                site_url: String::new(),
-                port: 0,
-            },
-            admin: AdminSection {
-                password: String::new(),
-                display_name: String::new(),
-            },
-            site: SiteSection {
-                name: String::new(),
-                title: None,
-                difficulty_order: vec![],
-                timezone: String::new(),
-            },
-            oauth: OAuthSection {
-                cp_client_id: String::new(),
-                cp_client_secret: String::new(),
-            },
-            backup: BackupSection {
-                interval_minutes: 0,
-                retention_count: 0,
-                backup_directory: None,
-            },
-            difficulty: std::collections::HashMap::new(),
-            discussion_tags: std::collections::HashMap::new(),
-            discussion_emojis: std::collections::HashMap::new(),
-            permissions: std::collections::HashMap::new(),
-            groups,
-        };
-        // Use existing permissions writing (preserves existing roles)
+        if doc.get("permissions").is_none() {
+            doc["permissions"] = Item::Table(toml_edit::Table::new());
+        }
         if let Some(perms_root) = doc.get_mut("permissions").and_then(|s| s.as_table_mut()) {
-            // Clear old groups
-            if let Some(groups_t) = perms_root.get_mut("groups").and_then(|s| s.as_table_mut()) {
-                let keys: Vec<String> = groups_t.iter().map(|(k, _)| k.to_string()).collect();
-                for k in keys {
-                    groups_t.remove(&k);
-                }
-            }
-            // Write new groups
-            if !payload.groups.is_empty() {
-                if perms_root.get("groups").is_none() {
-                    perms_root["groups"] = Item::Table(toml_edit::Table::new());
-                }
-                if let Some(groups_t) = perms_root.get_mut("groups").and_then(|s| s.as_table_mut())
-                {
-                    for g in &payload.groups {
-                        let id = g.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                        let name = g.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                        let perms = g.get("permissions").and_then(|v| v.as_array());
-                        if id.is_empty() || name.is_empty() {
-                            continue;
-                        }
-                        let mut it = toml_edit::InlineTable::new();
-                        it.insert("name", toml_edit::Value::from(name));
-                        if let Some(arr) = perms {
-                            let t_arr = toml_edit::Array::from_iter(
-                                arr.iter()
-                                    .filter_map(|v| v.as_str().map(toml_edit::Value::from)),
-                            );
-                            it.insert("permissions", toml_edit::Value::Array(t_arr));
-                        } else {
-                            it.insert(
-                                "permissions",
-                                toml_edit::Value::Array(toml_edit::Array::new()),
-                            );
-                        }
-                        groups_t[id] = Item::Value(toml_edit::Value::InlineTable(it));
-                    }
-                }
-            }
+            // Only touch groups — roles stay exactly as they are.
+            write_groups_table(perms_root, &groups);
         }
         let _ = write_config_raw(&doc.to_string());
     }
@@ -392,9 +400,9 @@ fn parse_config(raw: &str) -> Result<ConfigResponse, String> {
                 } else {
                     continue;
                 };
-                if !perms.is_empty() {
-                    permissions.insert(role.to_string(), perms);
-                }
+                // Keep explicitly empty role lists: they mean "this role has
+                // no permissions" and must not fall back to the defaults.
+                permissions.insert(role.to_string(), perms);
             }
         } else {
             // Fallback: flat [permissions] format (old)
@@ -411,9 +419,7 @@ fn parse_config(raw: &str) -> Result<ConfigResponse, String> {
                 } else {
                     continue;
                 };
-                if !perms.is_empty() {
-                    permissions.insert(role.to_string(), perms);
-                }
+                permissions.insert(role.to_string(), perms);
             }
         }
 
@@ -672,75 +678,25 @@ fn apply_config(raw: &str, payload: &UpdateConfigPayload) -> Result<String, Stri
         }
     }
 
-    // Write permissions — remove old, add new in nested [permissions.roles] format
-    // Ensure [permissions] table exists
-    if doc.get("permissions").is_none() {
-        doc["permissions"] = Item::Table(toml_edit::Table::new());
-    }
-    let perms_root = doc["permissions"].as_table_mut().unwrap();
-    {
-        // Clear old roles
-        if let Some(roles_t) = perms_root.get_mut("roles").and_then(|s| s.as_table_mut()) {
-            let keys: Vec<String> = roles_t.iter().map(|(k, _)| k.to_string()).collect();
-            for k in keys {
-                roles_t.remove(&k);
+    // Write permissions — replace the mapping only when the request actually
+    // included it. Other config pages save unrelated sections and omit
+    // `permissions`/`groups`; those saves must not wipe role/group grants.
+    if payload.permissions.is_some() || payload.groups.is_some() {
+        if doc.get("permissions").is_none() {
+            doc["permissions"] = Item::Table(toml_edit::Table::new());
+        }
+        let perms_root = doc["permissions"].as_table_mut().unwrap();
+        if let Some(permissions) = &payload.permissions {
+            // An empty map means "not provided" (legacy clients); an
+            // explicitly empty per-role list is still preserved below.
+            if !permissions.is_empty() {
+                let mut permissions = permissions.clone();
+                crate::types::normalize_role_permissions(&mut permissions);
+                write_roles_table(perms_root, &permissions);
             }
         }
-        // Write roles
-        if !payload.permissions.is_empty() {
-            // Ensure "roles" sub-table exists
-            if perms_root.get("roles").is_none() {
-                perms_root["roles"] = Item::Table(toml_edit::Table::new());
-            }
-            if let Some(roles_t) = perms_root.get_mut("roles").and_then(|s| s.as_table_mut()) {
-                for (role, perms) in &payload.permissions {
-                    if !perms.is_empty() {
-                        let arr = toml_edit::Array::from_iter(
-                            perms.iter().map(|p| toml_edit::Value::from(p.as_str())),
-                        );
-                        roles_t[role] = Item::Value(toml_edit::Value::Array(arr));
-                    }
-                }
-            }
-        }
-
-        // Clear old groups
-        if let Some(groups_t) = perms_root.get_mut("groups").and_then(|s| s.as_table_mut()) {
-            let keys: Vec<String> = groups_t.iter().map(|(k, _)| k.to_string()).collect();
-            for k in keys {
-                groups_t.remove(&k);
-            }
-        }
-        // Write groups
-        if !payload.groups.is_empty() {
-            if perms_root.get("groups").is_none() {
-                perms_root["groups"] = Item::Table(toml_edit::Table::new());
-            }
-            if let Some(groups_t) = perms_root.get_mut("groups").and_then(|s| s.as_table_mut()) {
-                for g in &payload.groups {
-                    let id = g.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                    let name = g.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                    let perms = g.get("permissions").and_then(|v| v.as_array());
-                    if id.is_empty() || name.is_empty() {
-                        continue;
-                    }
-                    let mut it = toml_edit::InlineTable::new();
-                    it.insert("name", toml_edit::Value::from(name));
-                    if let Some(arr) = perms {
-                        let t_arr = toml_edit::Array::from_iter(
-                            arr.iter()
-                                .filter_map(|v| v.as_str().map(toml_edit::Value::from)),
-                        );
-                        it.insert("permissions", toml_edit::Value::Array(t_arr));
-                    } else {
-                        it.insert(
-                            "permissions",
-                            toml_edit::Value::Array(toml_edit::Array::new()),
-                        );
-                    }
-                    groups_t[id] = Item::Value(toml_edit::Value::InlineTable(it));
-                }
-            }
+        if let Some(groups) = &payload.groups {
+            write_groups_table(perms_root, groups);
         }
     }
 
@@ -763,10 +719,33 @@ pub async fn get_config(
         Err(e) => return Ok(json_error(ErrorCode::SITE_CONFIG_INVALID, e)),
     };
 
-    let config = match parse_config(&raw) {
+    let mut config = match parse_config(&raw) {
         Ok(c) => c,
         Err(e) => return Ok(json_error(ErrorCode::SITE_CONFIG_INVALID, e)),
     };
+    // The file may have no explicit role map yet (or be missing the
+    // superadmin entry). Return the effective in-memory map instead so the
+    // admin UI never renders an empty permission tree that would then be
+    // saved back and wipe the real permissions.
+    if config.permissions.is_empty() {
+        config.permissions = state.role_permissions.read().await.clone();
+    }
+    crate::types::normalize_role_permissions(&mut config.permissions);
+    if config.groups.is_empty() {
+        let groups = state.member_groups.read().await;
+        if !groups.is_empty() {
+            config.groups = groups
+                .values()
+                .map(|g| {
+                    serde_json::json!({
+                        "id": g.id,
+                        "name": g.name,
+                        "permissions": g.permissions,
+                    })
+                })
+                .collect();
+        }
+    }
 
     Ok(Json(serde_json::json!({"success": true, "config": config})))
 }
@@ -890,15 +869,21 @@ pub async fn update_config(
                     }
                 }
             }
-            // Reload role→permissions in-memory
-            if !payload.permissions.is_empty() {
-                *state.role_permissions.write().await = payload.permissions.clone();
+            // Reload role→permissions in-memory. Only when the request
+            // included them — saves from other config pages omit the field
+            // and must leave the current grants untouched.
+            if let Some(permissions) = &payload.permissions {
+                if !permissions.is_empty() {
+                    let mut normalized = permissions.clone();
+                    crate::types::normalize_role_permissions(&mut normalized);
+                    *state.role_permissions.write().await = normalized;
+                }
             }
             // Sync member_groups in-memory from payload.groups
-            if !payload.groups.is_empty() {
+            if let Some(groups) = &payload.groups {
                 let mut mg = state.member_groups.write().await;
                 mg.clear();
-                for g in &payload.groups {
+                for g in groups {
                     let id = g
                         .get("id")
                         .and_then(|v| v.as_str())
@@ -1103,10 +1088,13 @@ pub async fn init_admin(
     }
 
     // Update admin user in memory and SQLite
+    let admin_name_changed: bool;
     {
         let mut users = state.users.write().await;
         if let Some(admin_user) = users.get_mut(crate::state::ADMIN_USER_ID) {
+            let old_display_name = admin_user.display_name.clone();
             admin_user.display_name = payload.display_name.trim().to_string();
+            admin_name_changed = admin_user.display_name != old_display_name;
             if let Some(url) = &payload.avatar_url {
                 if !url.trim().is_empty() {
                     admin_user.avatar_url = Some(url.trim().to_string());
@@ -1124,6 +1112,16 @@ pub async fn init_admin(
             drop(users);
             return json_error(ErrorCode::INTERNAL_ERROR, "系统错误：找不到管理员用户");
         }
+    }
+
+    // 管理员显示名称变更后，同步题目中的作者/验题人显示名快照
+    if admin_name_changed {
+        state
+            .sync_problem_user_display_name(
+                crate::state::ADMIN_USER_ID,
+                payload.display_name.trim(),
+            )
+            .await;
     }
 
     // Update in-memory state.admin_password for immediate effect
@@ -1175,4 +1173,156 @@ pub async fn restart_service(
     Ok(Json(
         serde_json::json!({"success": true, "message": "服务正在重启..."}),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE_CONFIG: &str = r#"
+[server]
+site_url = "https://example.com"
+port = 3000
+
+[admin]
+password = "pw"
+display_name = "管理员"
+
+[oauth]
+cp_client_id = ""
+cp_client_secret = ""
+
+[permissions.roles]
+superadmin = ["*"]
+admin = ["view_team", "access_admin"]
+member = ["view_public_problems"]
+
+[permissions.groups."group-1"]
+name = "出题组"
+permissions = ["submit_problem"]
+"#;
+
+    /// Build an `UpdateConfigPayload` from JSON so tests only need to spell
+    /// out the fields relevant to the case.
+    fn payload(extra: serde_json::Value) -> UpdateConfigPayload {
+        let mut base = serde_json::json!({
+            "server": {"site_url": "https://example.com", "port": 3000},
+            "admin": {"password": "pw", "display_name": "管理员"},
+            "site": {"name": "McGuffin"},
+            "oauth": {"cp_client_id": "", "cp_client_secret": ""},
+            "backup": {"interval_minutes": 60, "retention_count": 48},
+            "difficulty": {},
+            "discussion_tags": {},
+            "discussion_emojis": {},
+        });
+        if let (Some(b), Some(e)) = (base.as_object_mut(), extra.as_object()) {
+            for (k, v) in e {
+                b.insert(k.clone(), v.clone());
+            }
+        }
+        serde_json::from_value(base).expect("valid UpdateConfigPayload")
+    }
+
+    #[test]
+    fn test_saving_unrelated_config_preserves_permissions() {
+        // AdminConfigPage / AdminDiscussionsPage save payloads that omit
+        // `permissions` and `groups` entirely.
+        let updated = apply_config(BASE_CONFIG, &payload(serde_json::json!({}))).unwrap();
+        let parsed = parse_config(&updated).unwrap();
+        assert_eq!(
+            parsed.permissions.get("admin"),
+            Some(&vec!["view_team".to_string(), "access_admin".to_string()])
+        );
+        assert_eq!(
+            parsed.permissions.get("member"),
+            Some(&vec!["view_public_problems".to_string()])
+        );
+        assert_eq!(parsed.groups.len(), 1);
+        assert_eq!(parsed.groups[0]["name"], "出题组");
+
+        // The raw TOML on disk keeps the roles/groups too.
+        assert!(updated.contains("[permissions.roles]"));
+        assert!(updated.contains("group-1"));
+    }
+
+    #[test]
+    fn test_saving_role_permissions_keeps_empty_roles_and_superadmin_wildcard() {
+        // admin unchecked every permission; superadmin omitted by mistake.
+        let updated = apply_config(
+            BASE_CONFIG,
+            &payload(serde_json::json!({
+                "permissions": {
+                    "admin": [],
+                    "member": ["view_showcase"],
+                }
+            })),
+        )
+        .unwrap();
+        let parsed = parse_config(&updated).unwrap();
+        assert_eq!(parsed.permissions.get("admin"), Some(&Vec::new()));
+        assert_eq!(
+            parsed.permissions.get("member"),
+            Some(&vec!["view_showcase".to_string()])
+        );
+        // The superadmin wildcard can never be stripped by a save payload.
+        assert!(parsed
+            .permissions
+            .get("superadmin")
+            .is_some_and(|p| p.iter().any(|p| p == "*")));
+        // Saving roles alone must keep the groups table intact.
+        assert_eq!(parsed.groups.len(), 1);
+        assert_eq!(parsed.groups[0]["name"], "出题组");
+    }
+
+    #[test]
+    fn test_saving_groups_only_preserves_roles() {
+        let updated = apply_config(
+            BASE_CONFIG,
+            &payload(serde_json::json!({
+                "groups": []
+            })),
+        )
+        .unwrap();
+        let parsed = parse_config(&updated).unwrap();
+        assert_eq!(
+            parsed.permissions.get("admin"),
+            Some(&vec!["view_team".to_string(), "access_admin".to_string()])
+        );
+        assert!(parsed.groups.is_empty());
+    }
+
+    #[test]
+    fn test_apply_config_migrates_legacy_flat_permissions() {
+        let legacy = r#"
+[server]
+site_url = "https://example.com"
+[admin]
+password = "pw"
+display_name = "管理员"
+[oauth]
+cp_client_id = ""
+cp_client_secret = ""
+
+[permissions]
+admin = ["view_team"]
+member = ["view_public_problems"]
+"#;
+        let updated = apply_config(
+            legacy,
+            &payload(serde_json::json!({
+                "permissions": {"admin": ["view_team", "access_admin"]}
+            })),
+        )
+        .unwrap();
+        let parsed = parse_config(&updated).unwrap();
+        assert_eq!(
+            parsed.permissions.get("admin"),
+            Some(&vec!["view_team".to_string(), "access_admin".to_string()])
+        );
+        // The legacy flat keys are gone after the rewrite.
+        let doc = DocumentMut::from_str(&updated).unwrap();
+        let perms_table = doc.get("permissions").unwrap().as_table().unwrap();
+        assert!(perms_table.get("roles").is_some());
+        assert!(perms_table.get("admin").is_none());
+    }
 }

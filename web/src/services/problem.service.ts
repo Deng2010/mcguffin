@@ -62,7 +62,14 @@ export async function unclaimProblem(id: string): Promise<ActionResult> {
 
 export async function reviewProblem(
   id: string,
-  action: "approve" | "reply" | "publish" | "return" | "unpublish",
+  action:
+    | "approve"
+    | "reply"
+    | "reject"
+    | "publish"
+    | "return"
+    | "reopen"
+    | "unpublish",
   reason?: string,
 ): Promise<ActionResult> {
   return apiFetch<ActionResult>(`/problems/review/${id}/${action}`, {
@@ -93,6 +100,13 @@ export async function setProblemContest(
 
 export async function resubmitProblem(id: string): Promise<ActionResult> {
   return apiFetch<ActionResult>(`/problems/${id}/resubmit`, {
+    method: "POST",
+  });
+}
+
+/** 出题人撤回自己的待审核题目（进入「已退回」，可修改后重新提交）。 */
+export async function withdrawProblem(id: string): Promise<ActionResult> {
+  return apiFetch<ActionResult>(`/problems/${id}/withdraw`, {
     method: "POST",
   });
 }

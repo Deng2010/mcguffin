@@ -338,6 +338,17 @@ impl AppState {
 
     /// 更新用户特定字段（双写）
     pub async fn update_user_field(&self, user_id: &str, field: &str, value: String) {
+        let sql = match field {
+            "role" => "UPDATE users SET role = ? WHERE id = ?",
+            "team_status" => "UPDATE users SET team_status = ? WHERE id = ?",
+            "display_name" => "UPDATE users SET display_name = ? WHERE id = ?",
+            "avatar_url" => "UPDATE users SET avatar_url = ? WHERE id = ?",
+            "bio" => "UPDATE users SET bio = ? WHERE id = ?",
+            "email" => "UPDATE users SET email = ? WHERE id = ?",
+            "username" => "UPDATE users SET username = ? WHERE id = ?",
+            "password_hash" => "UPDATE users SET password_hash = ? WHERE id = ?",
+            _ => return,
+        };
         // HashMap 更新
         {
             let mut users = self.users.write().await;
@@ -355,8 +366,8 @@ impl AppState {
                 }
             }
         }
-        // SQLite 更新（使用动态 SQL，字段已校验）
-        let _ = sqlx::query(&format!("UPDATE users SET {} = ? WHERE id = ?", field))
+        // SQLite 更新
+        let _ = sqlx::query(sql)
             .bind(&value)
             .bind(user_id)
             .execute(&self.db)
@@ -515,6 +526,45 @@ impl AppState {
         }
     }
 
+    /// 用户显示名称变更后，同步题目里冗余的作者 / 验题人显示名（双写）。
+    ///
+    /// 题目的 `author_name`、验题人及验题评论的 `user_name` 是显示名快照。
+    /// 用户改名后若不同步，题目卡片/详情仍显示旧名字，且前端基于名字的
+    /// 「我的题目」判断会与实际作者（`author_id`）脱节。`author_id == "unknown"`
+    /// 的题目不会被匹配，因此人工设置的「未知出题人」不受影响。
+    pub async fn sync_problem_user_display_name(&self, user_id: &str, new_name: &str) {
+        let changed: Vec<Problem> = {
+            let mut problems = self.problems.write().await;
+            let mut changed = Vec::new();
+            for problem in problems.values_mut() {
+                let mut touched = false;
+                if problem.author_id == user_id && problem.author_name != new_name {
+                    problem.author_name = new_name.to_string();
+                    touched = true;
+                }
+                for verifier in problem.verifiers.iter_mut() {
+                    if verifier.user_id == user_id && verifier.user_name != new_name {
+                        verifier.user_name = new_name.to_string();
+                        touched = true;
+                    }
+                    for comment in verifier.comments.iter_mut() {
+                        if comment.user_id == user_id && comment.user_name != new_name {
+                            comment.user_name = new_name.to_string();
+                            touched = true;
+                        }
+                    }
+                }
+                if touched {
+                    changed.push(problem.clone());
+                }
+            }
+            changed
+        };
+        for problem in &changed {
+            self.insert_problem(problem).await;
+        }
+    }
+
     /// 更新题目单个字段（双写）
     pub async fn update_problem_field<T: ToString + Send>(
         &self,
@@ -522,6 +572,13 @@ impl AppState {
         field: &str,
         value: T,
     ) {
+        let sql = match field {
+            "status" => "UPDATE problems SET status = ? WHERE id = ?",
+            "claimed_by" => "UPDATE problems SET claimed_by = ? WHERE id = ?",
+            "verifier_solution" => "UPDATE problems SET verifier_solution = ? WHERE id = ?",
+            "public_at" => "UPDATE problems SET public_at = ? WHERE id = ?",
+            _ => return,
+        };
         let val_str = value.to_string();
         {
             let mut problems = self.problems.write().await;
@@ -554,7 +611,7 @@ impl AppState {
             } else {
                 Some(&val_str)
             };
-        let _ = sqlx::query(&format!("UPDATE problems SET {} = ? WHERE id = ?", field))
+        let _ = sqlx::query(sql)
             .bind(sql_value)
             .bind(problem_id)
             .execute(&self.db)
@@ -765,15 +822,15 @@ impl AppState {
         let mut config = load_config();
         let difficulty_config = load_difficulty_config(&config);
 
-        // Migration: if config.toml has no [permissions] section, write default role permissions
+        // Migration: if config.toml has no role→permission mapping, write default
+        // role permissions. Check the parsed config instead of doing a string
+        // search for "[permissions]": the canonical nested format only has a
+        // "[permissions.roles]" header (no bare "[permissions]" line), so a
+        // substring check would keep resetting customized permissions to the
+        // defaults on every restart.
         {
-            let raw_config = std::fs::read_to_string(resolve_config_path()).unwrap_or_default();
-            let has_permissions_section =
-                raw_config.contains("\n[permissions]") || raw_config.starts_with("[permissions]");
-            if !has_permissions_section {
-                tracing::info!(
-                    "No [permissions] section in config.toml, writing default permissions"
-                );
+            if config.permissions.roles.is_empty() {
+                tracing::info!("No role permissions in config.toml, writing default permissions");
                 let defaults = default_role_permissions();
                 if let Ok(raw) = std::fs::read_to_string(resolve_config_path()) {
                     if let Ok(mut doc) = DocumentMut::from_str(&raw) {
@@ -880,7 +937,7 @@ impl AppState {
             let p = data.posts;
 
             // Migration: if data.json has member_groups, write to config.toml
-            if !data.member_groups.is_empty() && config.permission_groups.is_empty() {
+            if !data.member_groups.is_empty() && config.permissions.groups.is_empty() {
                 tracing::info!(
                     "Migrating {} member groups from data.json to config.toml",
                     data.member_groups.len()
@@ -1045,39 +1102,43 @@ impl AppState {
         let redirect_uri = format!("{}/api/oauth/callback", config.server.site_url);
 
         // Load role→permissions from config or use defaults
-        let role_permissions: HashMap<String, Vec<String>> = if !config.permissions.is_empty() {
-            // Validate permission names in config
-            for (role, perms) in &config.permissions {
-                for p in perms {
-                    if p != PERM_WILDCARD && !perms::ALL.contains(&p.as_str()) {
-                        tracing::warn!(
-                            "配置中的权限名「{}」（角色: {}）不在已知权限列表中，将被忽略",
-                            p,
-                            role
-                        );
-                    }
-                }
-            }
-            // 兼容旧版配置：view_all_problems 已拆分为三个浏览权限，自动展开，
-            // 避免既有部署升级后管理员/成员丢失题目浏览能力。
-            let mut migrated = config.permissions.clone();
-            for perms in migrated.values_mut() {
-                if perms.iter().any(|p| p == "view_all_problems") {
-                    for new_perm in [
-                        perms::VIEW_PENDING_PROBLEMS,
-                        perms::VIEW_APPROVED_PROBLEMS,
-                        perms::VIEW_PUBLIC_PROBLEMS,
-                    ] {
-                        if !perms.iter().any(|p| p == new_perm) {
-                            perms.push(new_perm.to_string());
+        let mut role_permissions: HashMap<String, Vec<String>> =
+            if !config.permissions.roles.is_empty() {
+                // Validate permission names in config
+                for (role, perms) in &config.permissions.roles {
+                    for p in perms {
+                        if p != PERM_WILDCARD && !perms::ALL.contains(&p.as_str()) {
+                            tracing::warn!(
+                                "配置中的权限名「{}」（角色: {}）不在已知权限列表中，将被忽略",
+                                p,
+                                role
+                            );
                         }
                     }
                 }
-            }
-            migrated
-        } else {
-            default_role_permissions()
-        };
+                // 兼容旧版配置：view_all_problems 已拆分为三个浏览权限，自动展开，
+                // 避免既有部署升级后管理员/成员丢失题目浏览能力。
+                let mut migrated = config.permissions.roles.clone();
+                for perms in migrated.values_mut() {
+                    if perms.iter().any(|p| p == "view_all_problems") {
+                        for new_perm in [
+                            perms::VIEW_PENDING_PROBLEMS,
+                            perms::VIEW_APPROVED_PROBLEMS,
+                            perms::VIEW_PUBLIC_PROBLEMS,
+                        ] {
+                            if !perms.iter().any(|p| p == new_perm) {
+                                perms.push(new_perm.to_string());
+                            }
+                        }
+                    }
+                }
+                migrated
+            } else {
+                default_role_permissions()
+            };
+        // The superadmin must always keep the wildcard permission, even if a
+        // hand-edited or partially written config omits the `superadmin` role.
+        normalize_role_permissions(&mut role_permissions);
 
         let app_state = Self {
             users: Arc::new(RwLock::new(users)),

@@ -55,8 +55,28 @@ impl UserRow {
 /// GET /api/auth/permissions
 /// Returns the current role→permissions mapping (no auth required — public info for frontend rendering).
 pub async fn get_permissions(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let map = state.role_permissions.read().await.clone();
+    let mut map = state.role_permissions.read().await.clone();
+    // Keep the frontend's permission map in sync with the backend invariant:
+    // the superadmin always has the wildcard permission.
+    crate::types::normalize_role_permissions(&mut map);
     Json(serde_json::json!(map))
+}
+
+/// GET /api/auth/effective-permissions
+/// Returns the current user's effective permission list: role permissions,
+/// individual grants and member-group grants merged together. The frontend
+/// uses this for conditional UI so group/individual grants take effect too.
+pub async fn get_effective_permissions(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Json<serde_json::Value> {
+    match crate::utils::resolve_user(&state, &headers).await {
+        Some((_, user)) => {
+            let perms = crate::utils::effective_permissions(&state, &user).await;
+            Json(serde_json::json!(perms))
+        }
+        None => Json(serde_json::json!([])),
+    }
 }
 
 // ============== Merged Login (admin + account) ==============
