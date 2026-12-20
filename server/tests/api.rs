@@ -970,6 +970,155 @@ async fn test_resubmit_returned_problem() {
     assert!(p.remark.is_none());
 }
 
+/// A reviewer can reopen a returned problem, putting it back into the pending queue.
+#[tokio::test]
+async fn test_reopen_returned_problem() {
+    let state = AppState::new().await;
+    let problem_id = seed_pending_problem(&state, "member1").await;
+    let admin_token = create_session(&state, "admin").await;
+    let app = test_router(state.clone());
+
+    // Reject first (admin) -> returned.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/problems/review/{}/reject", problem_id))
+                .header("Authorization", format!("Bearer {}", admin_token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"reason":"题目描述不够清晰需要补充更多细节。"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    {
+        let problems = state.problems.read().await;
+        let p = problems.get(&problem_id).unwrap();
+        assert_eq!(p.status, "returned");
+        assert!(p.remark.is_some());
+    }
+
+    // Reviewer reopens it -> pending, with the old rejection remark cleared.
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/problems/review/{}/reopen", problem_id))
+                .header("Authorization", format!("Bearer {}", admin_token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(res.into_body(), 1_000_000)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["success"], true);
+
+    let p = state
+        .problems
+        .read()
+        .await
+        .get(&problem_id)
+        .unwrap()
+        .clone();
+    assert_eq!(p.status, "pending");
+    assert!(p.remark.is_none());
+}
+
+/// Reopening a returned problem still requires problem-review permission.
+#[tokio::test]
+async fn test_reopen_returned_problem_requires_permission() {
+    let state = AppState::new().await;
+    state
+        .users
+        .write()
+        .await
+        .insert("member2".to_string(), member_user("member2"));
+    let problem_id = seed_pending_problem(&state, "member2").await;
+    let admin_token = create_session(&state, "admin").await;
+    let app = test_router(state.clone());
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/problems/review/{}/reject", problem_id))
+                .header("Authorization", format!("Bearer {}", admin_token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"reason":"题目描述不够清晰需要补充更多细节。"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let member_token = create_session(&state, "member2").await;
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/problems/review/{}/reopen", problem_id))
+                .header("Authorization", format!("Bearer {}", member_token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(res.into_body(), 1_000_000)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["success"], false);
+    assert_eq!(v["message"], "权限不足");
+    assert_eq!(
+        state.problems.read().await.get(&problem_id).unwrap().status,
+        "returned"
+    );
+}
+
+/// `reopen` is only valid for a problem in the returned state.
+#[tokio::test]
+async fn test_reopen_requires_returned_status() {
+    let state = AppState::new().await;
+    let problem_id = seed_pending_problem(&state, "member1").await;
+    let admin_token = create_session(&state, "admin").await;
+    let app = test_router(state.clone());
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/problems/review/{}/reopen", problem_id))
+                .header("Authorization", format!("Bearer {}", admin_token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(res.into_body(), 1_000_000)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["success"], false);
+    assert!(v["message"].as_str().unwrap().contains("已退回"));
+    assert_eq!(
+        state.problems.read().await.get(&problem_id).unwrap().status,
+        "pending"
+    );
+}
+
 // ============== Author withdraw (self-return) tests ==============
 
 /// 出题人可以撤回答题自己的待审核题目（pending -> returned），无需审核权限；
@@ -2599,4 +2748,91 @@ async fn test_plugin_lifecycle_audited() {
         .bind(&pid)
         .execute(&state.db)
         .await;
+}
+
+/// 权限修改后的不变量：角色映射里缺失 superadmin 也不能让超管丢权限；
+/// 用户的有效权限 = 角色 ∪ 个人授权 ∪ 成员组授权。
+#[tokio::test]
+async fn test_permission_union_and_superadmin_invariant() {
+    let state = AppState::new().await;
+    {
+        let mut map = state.role_permissions.write().await;
+        map.insert("member".to_string(), vec!["view_team".to_string()]);
+        map.remove("superadmin");
+    }
+
+    let admin_user = state
+        .users
+        .read()
+        .await
+        .get("admin")
+        .cloned()
+        .expect("admin user exists");
+    assert!(
+        mcguffin_server_lib::utils::check_permission(&state, &admin_user, "access_admin").await,
+        "superadmin 必须始终拥有进入后台的权限"
+    );
+    assert!(
+        mcguffin_server_lib::utils::check_permission(&state, &admin_user, "view_pending_problems")
+            .await,
+        "superadmin 必须始终拥有查看所有题目的权限"
+    );
+
+    let mut user = member_user("perm-union-user");
+    user.user_permissions = vec!["manage_tags".to_string()];
+    user.group_ids = vec!["perm-union-group".to_string()];
+    state.member_groups.write().await.insert(
+        "perm-union-group".to_string(),
+        MemberGroup {
+            id: "perm-union-group".to_string(),
+            name: "测试组".to_string(),
+            permissions: vec!["manage_posts".to_string()],
+        },
+    );
+    let perms = mcguffin_server_lib::utils::effective_permissions(&state, &user).await;
+    assert!(
+        perms.contains(&"view_team".to_string()),
+        "角色权限缺失: {perms:?}"
+    );
+    assert!(
+        perms.contains(&"manage_tags".to_string()),
+        "个人权限缺失: {perms:?}"
+    );
+    assert!(
+        perms.contains(&"manage_posts".to_string()),
+        "成员组权限缺失: {perms:?}"
+    );
+    assert!(!perms.contains(&"access_admin".to_string()));
+    assert!(mcguffin_server_lib::utils::check_permission(&state, &user, "manage_posts").await);
+
+    // /auth/permissions 始终包含 superadmin 通配符。
+    let app = test_router(state.clone());
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/permissions")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_json(res).await;
+    assert_eq!(v["superadmin"], serde_json::json!(["*"]));
+
+    // 已登录的 superadmin 拿到有效权限通配符。
+    let token = create_session(&state, "admin").await;
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/effective-permissions")
+                .header(auth_header(&token).0, auth_header(&token).1)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_json(res).await, serde_json::json!(["*"]));
 }

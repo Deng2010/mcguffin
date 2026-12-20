@@ -53,9 +53,16 @@ interval_minutes = 60
 # 备份保留数量
 retention_count = 48
 
-[permissions]
+[permissions.roles]
 # 角色→权限映射（覆盖默认值）
-# 格式: role = ["perm1", "perm2"]
+# superadmin 始终拥有 `*`（全部权限），不能通过配置移除
+admin = ["view_team", "access_admin"]
+member = ["submit_problem"]
+
+[permissions.groups."<uuid>"]
+# 成员组权限（用户名下的 group_ids 命中后按 OR 合并）
+name = "出题组"
+permissions = ["submit_problem"]
 ```
 
 ## 环境变量

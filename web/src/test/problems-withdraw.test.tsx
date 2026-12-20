@@ -4,7 +4,11 @@ import { MemoryRouter } from "react-router-dom";
 import ProblemsPage from "../features/problems/ProblemsPage";
 import { ToastProvider } from "../errors/ToastContext";
 import { useAuthStore } from "../stores/authStore";
-import { getProblems, withdrawProblem } from "../services/problem.service";
+import {
+  getProblems,
+  reviewProblem,
+  withdrawProblem,
+} from "../services/problem.service";
 import { getContests } from "../services/contest.service";
 
 vi.mock("../services/problem.service", () => ({
@@ -35,6 +39,13 @@ const pendingProblem = {
   public_at: null,
   claimed_by: null,
   has_verifier_solution: false,
+};
+
+const returnedProblem = {
+  ...pendingProblem,
+  id: "p-returned",
+  title: "已退回的题目",
+  status: "returned",
 };
 
 function setUser(id: string, role: string) {
@@ -117,5 +128,28 @@ describe("ProblemsPage 出题人撤回待审核题目", () => {
     await screen.findByText("待审核的题目");
     expect(screen.queryByRole("button", { name: "撤回" })).toBeNull();
     expect(screen.getByRole("button", { name: "退回" })).toBeInTheDocument();
+  });
+
+  it("审核员可以把已退回的题目重新置为待审核", async () => {
+    setUser("admin", "admin");
+    (getProblems as ReturnType<typeof vi.fn>).mockResolvedValue([
+      returnedProblem,
+    ]);
+    (reviewProblem as ReturnType<typeof vi.fn>).mockResolvedValue({
+      success: true,
+      message: "已重新进入待审核",
+    });
+
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /已退回/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "重新审核" }));
+
+    await waitFor(() =>
+      expect(reviewProblem).toHaveBeenCalledWith(
+        "p-returned",
+        "reopen",
+        undefined,
+      ),
+    );
   });
 });

@@ -8,7 +8,7 @@
 
 **McGuffin** 是算法竞赛出题团队的协作工具。React 18 SPA + Rust/Axum 后端，CP OAuth 认证，SQLite 持久化，带前端插件系统与错误上报。
 
-- 前/后端版本号必须同步（当前 `0.7.0`）
+- 前/后端版本号必须同步（当前 `0.7.1`）
 - 架构：浏览器 → React SPA → Axum API（`/api/v1/` + 兼容层 `/api/`）→ SQLite / CP OAuth
 - 后端为 **分层架构**：`domain`（数据+领域逻辑）→ `handlers`（HTTP 层）→ `infra`（持久化/配置/备份），路由统一在 `routes.rs` 注册。
 - 前端为 **特性分层**：`app`（路由+布局）→ `features`（按领域分组的页面）→ `services`（API 封装）→ `stores`（zustand 状态）→ `plugins`（插件系统）。
@@ -186,7 +186,9 @@ mcguffin/
 
 ### 校验方式
 
-两级校验：后端计算 `effective_role`（综合 `role` + `team_status` + 用户自定义权限 + 权限组），前端通过 `GET /api/auth/permissions` 获取角色→权限映射。前端 `types.ts` 中的 `defaultRolePermissions` 仅在前后端不同步时作为回退。
+两级校验：后端 `resolve_user` 计算 `effective_role`（综合 `role` + `team_status`），`check_permission` 汇总 role 权限（config/defaults，支持 `*`）、`user_permissions` 与成员组权限。前端通过 `GET /api/auth/permissions` 获取角色→权限映射，通过 `GET /api/auth/effective-permissions` 获取当前登录用户合并后的有效权限（已登录时 `hasPermission` 优先使用后者）。前端 `types.ts` 中的 `defaultRolePermissions` 仅在前后端不同步时作为回退。
+
+> **superadmin 不变量**：`superadmin`（id=`admin`）始终拥有 `*`/全部权限。`check_permission` 对 `role == "superadmin"` 或 id=`admin` 无条件放行；角色→权限映射保存/加载时经 `normalize_role_permissions()` 强制补回 `superadmin: ["*"]`，管理后台保存权限不能移除它。角色权限存于 `config.toml` 的 `[permissions.roles]`，成员组存于 `[permissions.groups.<uuid>]`；`PUT /api/admin/config` 的 `permissions` / `groups` 字段可省略，省略表示保留现状（其它配置页保存时不能清空权限）。
 
 > ⚠️ **权限检查必须用 `effective_role` 而非 `role`**（涉及团队状态覆盖与用户级权限覆盖）。
 
@@ -315,6 +317,7 @@ McGuffin 支持**前端插件**，动态扩展页面与能力。插件一律以 
 - 相关 handler：`submit_verifier_comment` / `submit_verifier_solution` / `claim_problem` / `unclaim_problem` / `resubmit_problem` / `withdraw_problem` / `review_problem`（见 `handlers/problem.rs`）。
 - 题目状态含「退回」状态（见最新提交「题目退回状态、多验题人与资源权限死锁修复」）。
 - 出题人可撤回自己的待审核题目：`POST /api/problems/:id/withdraw`（`withdraw_problem`），`pending → returned`，无需全局权限，仅校验 `author_id`；之后走既有 `resubmit_problem` 流程。
+- 有审核权限的用户可把已退回题目重新置回待审核：`POST /api/problems/review/:id/reopen`（`review_problem` 的 `reopen` action），`returned → pending` 并清空退回备注；前端在「已退回」标签展示「重新审核」。
 
 ---
 
@@ -351,7 +354,7 @@ CP OAuth 不可用时回退。输入的 token 直接作为 user_id 前缀匹配�
 
 ## 提交与版本规范
 
-- 前/后端版本号保持同步（`server/Cargo.toml` 的 `version` 与 `web/package.json` 的 `version`，当前均 `0.7.0`）。
+- 前/后端版本号保持同步（`server/Cargo.toml` 的 `version` 与 `web/package.json` 的 `version`，当前均 `0.7.1`）。
   - 同时需更新 `server/Cargo.lock` 中 `mcguffin-server` 的 `version`（`cd server && cargo update --workspace`），
     否则 `--locked` 构建会失败。
   - `docker-compose.yml` 跟随滚动标签 `:stable`（由 `docker.yml` 指向最新正式 release），

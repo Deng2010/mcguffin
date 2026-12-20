@@ -20,6 +20,11 @@ export async function fetchPermissions(): Promise<Record<string, string[]>> {
   return apiFetch<Record<string, string[]>>("/auth/permissions");
 }
 
+/** 当前用户的有效权限（角色权限 ∪ 个人授权 ∪ 成员组授权，已登录时可用）。 */
+export async function fetchEffectivePermissions(): Promise<string[]> {
+  return apiFetch<string[]>("/auth/effective-permissions");
+}
+
 export async function login(
   identifier: string,
   password: string,

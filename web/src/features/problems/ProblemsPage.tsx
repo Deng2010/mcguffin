@@ -82,7 +82,7 @@ export default function ProblemsPage() {
   if (canViewPublic) {
     tabs.push({ id: "published", label: "已发布", count: publishedCount });
   }
-  if (canSubmit && returnedCount > 0) {
+  if ((canSubmit || canApprove) && returnedCount > 0) {
     tabs.push({ id: "returned", label: "已退回", count: returnedCount });
   }
 
@@ -354,7 +354,7 @@ export default function ProblemsPage() {
     );
   };
 
-  // ====== Tab: Returned (已退回 — author only) ======
+  // ====== Tab: Returned (已退回) ======
   const renderReturned = () => {
     if (visibleReturnedList.length === 0)
       return (
@@ -367,22 +367,32 @@ export default function ProblemsPage() {
         {visibleReturnedList.map((p) =>
           renderCard(
             p,
-            p.author_id === user?.id ? (
-              <>
+            <>
+              {canApprove && (
                 <button
-                  onClick={() => actions.handleResubmit(p.id)}
-                  className="px-3 py-1.5 text-xs bg-gray-800 text-white hover:bg-gray-700 dark:bg-gray-700 dark:hover:bg-gray-600"
+                  onClick={() => actions.handleReview(p.id, "reopen")}
+                  className="px-3 py-1.5 text-xs bg-green-700 text-white hover:bg-green-600"
                 >
-                  再次提交
+                  重新审核
                 </button>
-                <button
-                  onClick={() => actions.handleDelete(p.id, p.title)}
-                  className="px-3 py-1.5 text-xs border border-red-300 text-red-600 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-900/20"
-                >
-                  删除
-                </button>
-              </>
-            ) : undefined,
+              )}
+              {p.author_id === user?.id && (
+                <>
+                  <button
+                    onClick={() => actions.handleResubmit(p.id)}
+                    className="px-3 py-1.5 text-xs bg-gray-800 text-white hover:bg-gray-700 dark:bg-gray-700 dark:hover:bg-gray-600"
+                  >
+                    再次提交
+                  </button>
+                  <button
+                    onClick={() => actions.handleDelete(p.id, p.title)}
+                    className="px-3 py-1.5 text-xs border border-red-300 text-red-600 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-900/20"
+                  >
+                    删除
+                  </button>
+                </>
+              )}
+            </>,
           ),
         )}
       </div>

@@ -15,7 +15,8 @@ use crate::handlers::admin::{
     update_group, update_showcase_config, update_showcase_layout,
 };
 use crate::handlers::auth::{
-    get_permissions, login, oauth_authorize, oauth_callback, refresh_token,
+    get_effective_permissions, get_permissions, login, oauth_authorize, oauth_callback,
+    refresh_token,
 };
 use crate::handlers::contest::{
     create_contest, delete_contest, get_contest_problems, get_contests, set_contest_status,
@@ -83,6 +84,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/oauth/token", post(refresh_token))
         .route("/auth/login", post(login))
         .route("/auth/permissions", get(get_permissions))
+        .route(
+            "/auth/effective-permissions",
+            get(get_effective_permissions),
+        )
         // User
         .route("/user/me", get(get_current_user))
         .route("/user/profile/{username}", get(get_public_profile))

@@ -73,6 +73,19 @@ pub mod perms {
 /// The special wildcard permission meaning "all permissions" (superadmin only).
 pub const PERM_WILDCARD: &str = "*";
 
+/// Ensure the superadmin role always carries the wildcard permission.
+///
+/// Role→permission mappings can come from `config.toml` or from an admin
+/// panel save. Neither source is allowed to strip `*` from `superadmin`
+/// (e.g. a save payload that forgets the `superadmin` key must not lock the
+/// superadmin out of the admin panel).
+pub fn normalize_role_permissions(map: &mut HashMap<String, Vec<String>>) {
+    let superadmin = map.entry("superadmin".to_string()).or_default();
+    if !superadmin.iter().any(|p| p == PERM_WILDCARD) {
+        superadmin.insert(0, PERM_WILDCARD.to_string());
+    }
+}
+
 /// Return the default role→permissions mapping.
 pub fn default_role_permissions() -> HashMap<String, Vec<String>> {
     let mut m = HashMap::new();
@@ -155,5 +168,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_normalize_role_permissions_keeps_superadmin_wildcard() {
+        let mut map = HashMap::new();
+        normalize_role_permissions(&mut map);
+        assert_eq!(
+            map.get("superadmin"),
+            Some(&vec![PERM_WILDCARD.to_string()])
+        );
+
+        let mut map = HashMap::from([("superadmin".to_string(), vec!["view_team".to_string()])]);
+        normalize_role_permissions(&mut map);
+        let superadmin = map.get("superadmin").unwrap();
+        assert!(superadmin.iter().any(|p| p == PERM_WILDCARD));
+        assert!(superadmin.iter().any(|p| p == "view_team"));
+
+        let mut map = HashMap::from([("superadmin".to_string(), vec![PERM_WILDCARD.to_string()])]);
+        normalize_role_permissions(&mut map);
+        assert_eq!(map.get("superadmin").unwrap().len(), 1);
     }
 }

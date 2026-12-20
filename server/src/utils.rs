@@ -139,57 +139,78 @@ pub async fn require_permission(
 }
 
 /// Check whether a user has a given permission.
-/// Checks in order:
-///   1. Wildcard "*" (role or individual or group — superadmin magic)
-///   2. Role-based permissions (from config / defaults)
-///   3. Individual user permissions (user.user_permissions)
-///   4. Member group permissions (OR across all groups the user belongs to)
+/// It is a membership test over [`effective_permissions`], so the role,
+/// individual and group grants always agree with the permission list exposed
+/// to the frontend. The superadmin always holds the wildcard.
 pub async fn check_permission(state: &AppState, user: &User, permission: &str) -> bool {
-    // ── 1. Role-based + role wildcard ──
-    let perms_map = state.role_permissions.read().await;
-    let role_has = if let Some(user_perms) = perms_map.get(&user.effective_role) {
-        if user_perms.iter().any(|p| p == types::PERM_WILDCARD) {
-            return true;
-        }
-        user_perms.iter().any(|p| p == permission)
-    } else {
-        let defaults = types::default_role_permissions();
-        defaults
-            .get(&user.role)
-            .map(|p| p.iter().any(|p| p == permission))
-            .unwrap_or(false)
-    };
-    drop(perms_map);
-    if role_has {
+    // The superadmin is defined as having all permissions. This must never
+    // depend on the configurable role→permission map: saving the admin
+    // permissions page with a payload that omits `superadmin` (or a config
+    // file edited by hand) must not lock the superadmin out of the admin
+    // panel or hide problems from them.
+    if user.role == "superadmin" || user.id == ADMIN_USER_ID {
         return true;
+    }
+    effective_permissions(state, user)
+        .await
+        .iter()
+        .any(|p| p == types::PERM_WILDCARD || p == permission)
+}
+
+/// Return the union of every permission granted to `user`:
+///
+///   1. Role-based permissions (from config / defaults, honoring `*`)
+///   2. Individual user permissions (`user.user_permissions`)
+///   3. Member group permissions (OR across all groups the user belongs to)
+///
+/// The superadmin is returned as `["*"]` — its permission set is not
+/// configurable. This is the list the frontend uses for conditional UI.
+pub async fn effective_permissions(state: &AppState, user: &User) -> Vec<String> {
+    use std::collections::HashSet;
+
+    if user.role == "superadmin" || user.id == ADMIN_USER_ID {
+        return vec![types::PERM_WILDCARD.to_string()];
+    }
+
+    let effective_role = if user.effective_role.is_empty() {
+        user.compute_effective_role()
+    } else {
+        user.effective_role.as_str()
+    };
+
+    let mut granted: HashSet<String> = HashSet::new();
+
+    // ── 1. Role-based permissions ──
+    {
+        let perms_map = state.role_permissions.read().await;
+        match perms_map.get(effective_role) {
+            Some(role_perms) => granted.extend(role_perms.iter().cloned()),
+            None => {
+                // Role missing from the configured map → fall back to the
+                // defaults for the *effective* role.
+                if let Some(defaults) = types::default_role_permissions().get(effective_role) {
+                    granted.extend(defaults.iter().cloned());
+                }
+            }
+        }
     }
 
     // ── 2. Individual permissions ──
-    if user
-        .user_permissions
-        .iter()
-        .any(|p| p == types::PERM_WILDCARD || p == permission)
-    {
-        return true;
-    }
+    granted.extend(user.user_permissions.iter().cloned());
 
     // ── 3. Member group permissions (OR across all groups) ──
     if !user.group_ids.is_empty() {
         let groups = state.member_groups.read().await;
         for gid in &user.group_ids {
             if let Some(group) = groups.get(gid) {
-                if group
-                    .permissions
-                    .iter()
-                    .any(|p| p == types::PERM_WILDCARD || p == permission)
-                {
-                    return true;
-                }
+                granted.extend(group.permissions.iter().cloned());
             }
         }
     }
 
-    false
+    let mut result: Vec<String> = granted.into_iter().collect();
+    result.sort();
+    result
 }
 
 /// Like require_permission but returns a Json error response (for handlers

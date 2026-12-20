@@ -11,7 +11,14 @@ import {
 import { useToast } from "../../../errors/ToastContext";
 import { errorMessage } from "../../../errors/normalize";
 
-type ReviewAction = "approve" | "reply" | "publish" | "return" | "unpublish";
+type ReviewAction =
+  | "approve"
+  | "reply"
+  | "reject"
+  | "publish"
+  | "return"
+  | "reopen"
+  | "unpublish";
 
 export function useProblemActions(loadProblems: () => void) {
   const toast = useToast();

@@ -11,47 +11,15 @@ import {
 import { useToast } from "../../errors/ToastContext";
 import Tabs from "../../components/ui/Tabs";
 import type { AdminUser, MemberGroup } from "../../types";
+import { defaultRolePermissions } from "../../types";
+import { useAuthStore } from "../../stores/authStore";
 import ResourceAclSection from "./sections/ResourceAclSection";
 
+// 与后端 default_role_permissions() 保持一致（types.ts 为唯一前端映射）；
+// 超级管理员始终拥有全部权限（与后端 `*` 通配符约定一致）。
 const DEFAULT_PERMISSIONS: Record<string, string[]> = {
-  admin: [
-    "view_showcase",
-    "apply_join",
-    "view_team",
-    "manage_team",
-    "manage_members",
-    "submit_problem",
-    "view_pending_problems",
-    "view_approved_problems",
-    "view_public_problems",
-    "approve_all_problems",
-    "manage_all_contests",
-    "view_all_contests",
-    "view_public_contests",
-    "edit_showcase",
-    "view_all_posts",
-    "manage_tags",
-    "manage_notifications",
-    "manage_backups",
-    "view_stats",
-    "manage_posts",
-  ],
-  member: [
-    "view_showcase",
-    "apply_join",
-    "view_team",
-    "submit_problem",
-    "view_approved_problems",
-    "view_public_problems",
-    "view_public_contests",
-    "view_all_posts",
-  ],
-  guest: [
-    "view_showcase",
-    "apply_join",
-    "view_public_problems",
-    "view_public_contests",
-  ],
+  ...defaultRolePermissions,
+  superadmin: ["*"],
 };
 
 const ROLE_LABELS: Record<string, string> = {
@@ -193,8 +161,10 @@ export default function AdminRolesPage() {
       ]);
       if (cRes.success && cRes.config) {
         const rawPerms = cRes.config.permissions ?? {};
+        // 后端缺省/未返回某个角色时使用本地默认值，避免以空映射覆盖保存；
+        // 超级管理员的通配符永远不能被保存流程丢掉。
         setPermissions(
-          Object.keys(rawPerms).length > 0 ? rawPerms : DEFAULT_PERMISSIONS,
+          { ...DEFAULT_PERMISSIONS, ...rawPerms, superadmin: ["*"] },
         );
       }
       const g = Array.isArray(gRes) ? gRes : [];
@@ -264,6 +234,8 @@ export default function AdminRolesPage() {
       for (const u of originalUsers) {
         await updateUserPermissions(u.id, u.user_permissions);
       }
+      // 立即刷新当前登录用户的有效权限，无需刷新页面即可生效。
+      await useAuthStore.getState().refreshPermissions();
       toast.success("权限已保存");
     } catch (err) {
       toast.error(`保存失败: ${err}`);
@@ -287,6 +259,7 @@ export default function AdminRolesPage() {
         return;
       }
       toast.success(res.message || "已恢复默认设置");
+      await useAuthStore.getState().refreshPermissions();
       await load();
     } catch (err) {
       toast.error(`恢复失败: ${err}`);
