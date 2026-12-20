@@ -650,10 +650,11 @@ pub async fn submit_problem(
 // ============== Review Problem ==============
 
 /// POST /api/problems/review/:problem_id/:action
-/// action = "approve" | "reply" | "publish" | "return" | "reject" | "unpublish"
+/// action = "approve" | "reply" | "publish" | "return" | "reject" | "reopen" | "unpublish"
 /// Body (optional): { "reason": "..." } — used for "return", "reject" and "reply" actions.
 /// - "reject": pending -> returned (已退回), requires a reason of at least 10 chars.
 /// - "return": approved -> pending, clearing all verifier solutions and comments.
+/// - "reopen": returned -> pending, clearing the previous rejection remark.
 pub async fn review_problem(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -855,6 +856,29 @@ pub async fn review_problem(
             Json(ReviewResponse {
                 success: true,
                 message: "已退回至待审核".to_string(),
+            })
+        }
+        "reopen" => {
+            // 退回的题目重新进入审核队列（例如管理员撤销一次误退回）。
+            if problem.status != "returned" {
+                return Json(ReviewResponse {
+                    success: false,
+                    message: "只能重新审核已退回的题目".to_string(),
+                });
+            }
+            let mut p = state
+                .problems
+                .read()
+                .await
+                .get(&problem_id)
+                .cloned()
+                .unwrap();
+            p.status = "pending".to_string();
+            p.remark = None;
+            state.insert_problem(&p).await;
+            Json(ReviewResponse {
+                success: true,
+                message: "已重新进入待审核".to_string(),
             })
         }
         "unpublish" => {

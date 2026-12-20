@@ -62,7 +62,14 @@ export async function unclaimProblem(id: string): Promise<ActionResult> {
 
 export async function reviewProblem(
   id: string,
-  action: "approve" | "reply" | "publish" | "return" | "unpublish",
+  action:
+    | "approve"
+    | "reply"
+    | "reject"
+    | "publish"
+    | "return"
+    | "reopen"
+    | "unpublish",
   reason?: string,
 ): Promise<ActionResult> {
   return apiFetch<ActionResult>(`/problems/review/${id}/${action}`, {

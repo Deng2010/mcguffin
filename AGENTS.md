@@ -317,6 +317,7 @@ McGuffin 支持**前端插件**，动态扩展页面与能力。插件一律以 
 - 相关 handler：`submit_verifier_comment` / `submit_verifier_solution` / `claim_problem` / `unclaim_problem` / `resubmit_problem` / `withdraw_problem` / `review_problem`（见 `handlers/problem.rs`）。
 - 题目状态含「退回」状态（见最新提交「题目退回状态、多验题人与资源权限死锁修复」）。
 - 出题人可撤回自己的待审核题目：`POST /api/problems/:id/withdraw`（`withdraw_problem`），`pending → returned`，无需全局权限，仅校验 `author_id`；之后走既有 `resubmit_problem` 流程。
+- 有审核权限的用户可把已退回题目重新置回待审核：`POST /api/problems/review/:id/reopen`（`review_problem` 的 `reopen` action），`returned → pending` 并清空退回备注；前端在「已退回」标签展示「重新审核」。
 
 ---
 

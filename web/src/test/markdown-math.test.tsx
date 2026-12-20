@@ -83,6 +83,28 @@ describe("MarkdownRenderer — TeX 分隔符 \\( \\) / \\[ \\]", () => {
     // 已经被转义的反斜杠不当作分隔符
     expect(preprocessTexMath("\\\\(a\\\\)")).toBe("\\\\(a\\\\)");
   });
+
+  it("同一行里的 $$...$$ 会补上换行并渲染为块级公式", () => {
+    expect(preprocessTexMath("前文 $$a \\neq b$$ 后文")).toBe(
+      "前文 \n$$\na \\neq b\n$$\n 后文",
+    );
+    expect(preprocessTexMath("$$a$$")).toBe("$$\na\n$$");
+
+    const container = renderMd("前文 $$a \\neq b$$ 后文");
+    expect(container.querySelectorAll(".katex").length).toBe(1);
+    expect(container.querySelectorAll(".katex-display").length).toBe(1);
+  });
+
+  it("已经独占一行的 $$ 块级公式不受影响", () => {
+    expect(preprocessTexMath("$$\na \\neq b\n$$")).toBe(
+      "$$\na \\neq b\n$$",
+    );
+  });
+
+  it("代码块里的 $$ 不会被规范化", () => {
+    const md = "```\n$$a$$\n```";
+    expect(preprocessTexMath(md)).toBe(md);
+  });
 });
 
 describe("KaTeX CSS 与渲染器版本一致", () => {
