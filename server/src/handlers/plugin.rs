@@ -856,7 +856,10 @@ async fn install_zip_bytes(
         if f.is_dir() {
             continue;
         }
-        let name = f.name().to_string();
+        let name = f
+            .name()
+            .map_err(|_| invalid("读取 zip 条目文件名失败"))?
+            .to_string();
         // 不合法路径直接跳过（不中断安装）
         let rel = match sanitize_rel_path(&name) {
             Some(r) => r,
