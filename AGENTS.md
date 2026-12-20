@@ -267,11 +267,12 @@ mcguffin/
 - **错误边界**：`src/errors/` 提供 `ErrorBoundary` + 错误标准化（`normalize.ts`）+ 上报（`reporter.ts`）+ `ToastContext`。
 - **Markdown 渲染**：统一走 `src/components/MarkdownRenderer.tsx`（react-markdown + remark-gfm/remark-math + rehype-raw/rehype-prism-plus/rehype-katex）。除 `$` / `$$` 外，还经 `preprocessTexMath()` 支持 MathJax 风格的 `\( ... \)`（行内）与 `\[ ... \]`（块级）；不要新增第二套 Markdown 渲染管线。
 - **KaTeX 版本约束**：`katex`（只用于引 `katex.min.css`）必须与 `rehype-katex` 内部的 katex 同属 **0.16.x** —— katex 0.18 把结构类名改成了 `katex-` 前缀（`.base` → `.katex-base`、`.rlap>.inner` → `.rlap>.katex-inner`），版本不一致会让公式排版错乱（如 `\neq` 的斜杠不再叠加到 `=` 上）。`web/src/test/markdown-math.test.tsx` 有守卫，升级 `rehype-katex` 时要同步调 `web/package.json` 的 `katex` 版本。
+- **Tailwind CSS v4**：PostCSS 插件改为 `@tailwindcss/postcss`（不再需要 autoprefixer）；`src/index.css` 用 `@import "tailwindcss"` + `@config "../tailwind.config.js"` 沿用 JS 配置。`@apply` 只能引用工具类，不能引用 `mg-box` 这类自定义组件类（需要重复列出工具类）。
 
 ### 技术栈速查
 
 - 后端：axum 0.8、sqlx 0.9（runtime-tokio + sqlite + migrate）、rusqlite 0.32（bundled）、tower-http 0.6（cors/fs/compression/request-id/catch-panic）、chrono、uuid v4、clap 4、reqwest 0.13、toml_edit、tracing。
-- 前端：React 19、Vite 8、TypeScript ~7.0、Tailwind 3、zustand 5、react-router-dom 7、react-markdown + remark/rehype（GFM、KaTeX、Prism）、Vitest 5 + Testing Library。
+- 前端：React 19、Vite 8、TypeScript ~7.0、Tailwind 4、zustand 5、react-router-dom 7、react-markdown + remark/rehype（GFM、KaTeX、Prism）、Vitest 5 + Testing Library。
 
 ---
 
