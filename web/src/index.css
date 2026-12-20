@@ -1,6 +1,26 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+@config "../tailwind.config.js";
+
+/* Tailwind v4 changed a few preflight defaults; keep the v3 look. */
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentColor);
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-gray-400);
+  }
+}
 
 body {
   margin: 0;
@@ -140,7 +160,8 @@ body.dark {
     @apply bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700;
   }
   .mg-box-shadow {
-    @apply mg-box shadow-md dark:shadow-xl dark:shadow-black/50 dark:ring-1 dark:ring-white/[0.08];
+    @apply bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700
+           shadow-md dark:shadow-xl dark:shadow-black/50 dark:ring-1 dark:ring-white/[0.08];
   }
 
   .mg-btn {
