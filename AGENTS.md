@@ -186,7 +186,9 @@ mcguffin/
 
 ### 校验方式
 
-两级校验：后端计算 `effective_role`（综合 `role` + `team_status` + 用户自定义权限 + 权限组），前端通过 `GET /api/auth/permissions` 获取角色→权限映射。前端 `types.ts` 中的 `defaultRolePermissions` 仅在前后端不同步时作为回退。
+两级校验：后端 `resolve_user` 计算 `effective_role`（综合 `role` + `team_status`），`check_permission` 汇总 role 权限（config/defaults，支持 `*`）、`user_permissions` 与成员组权限。前端通过 `GET /api/auth/permissions` 获取角色→权限映射，通过 `GET /api/auth/effective-permissions` 获取当前登录用户合并后的有效权限（已登录时 `hasPermission` 优先使用后者）。前端 `types.ts` 中的 `defaultRolePermissions` 仅在前后端不同步时作为回退。
+
+> **superadmin 不变量**：`superadmin`（id=`admin`）始终拥有 `*`/全部权限。`check_permission` 对 `role == "superadmin"` 或 id=`admin` 无条件放行；角色→权限映射保存/加载时经 `normalize_role_permissions()` 强制补回 `superadmin: ["*"]`，管理后台保存权限不能移除它。角色权限存于 `config.toml` 的 `[permissions.roles]`，成员组存于 `[permissions.groups.<uuid>]`；`PUT /api/admin/config` 的 `permissions` / `groups` 字段可省略，省略表示保留现状（其它配置页保存时不能清空权限）。
 
 > ⚠️ **权限检查必须用 `effective_role` 而非 `role`**（涉及团队状态覆盖与用户级权限覆盖）。
 

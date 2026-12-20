@@ -2600,3 +2600,90 @@ async fn test_plugin_lifecycle_audited() {
         .execute(&state.db)
         .await;
 }
+
+/// 权限修改后的不变量：角色映射里缺失 superadmin 也不能让超管丢权限；
+/// 用户的有效权限 = 角色 ∪ 个人授权 ∪ 成员组授权。
+#[tokio::test]
+async fn test_permission_union_and_superadmin_invariant() {
+    let state = AppState::new().await;
+    {
+        let mut map = state.role_permissions.write().await;
+        map.insert("member".to_string(), vec!["view_team".to_string()]);
+        map.remove("superadmin");
+    }
+
+    let admin_user = state
+        .users
+        .read()
+        .await
+        .get("admin")
+        .cloned()
+        .expect("admin user exists");
+    assert!(
+        mcguffin_server_lib::utils::check_permission(&state, &admin_user, "access_admin").await,
+        "superadmin 必须始终拥有进入后台的权限"
+    );
+    assert!(
+        mcguffin_server_lib::utils::check_permission(&state, &admin_user, "view_pending_problems")
+            .await,
+        "superadmin 必须始终拥有查看所有题目的权限"
+    );
+
+    let mut user = member_user("perm-union-user");
+    user.user_permissions = vec!["manage_tags".to_string()];
+    user.group_ids = vec!["perm-union-group".to_string()];
+    state.member_groups.write().await.insert(
+        "perm-union-group".to_string(),
+        MemberGroup {
+            id: "perm-union-group".to_string(),
+            name: "测试组".to_string(),
+            permissions: vec!["manage_posts".to_string()],
+        },
+    );
+    let perms = mcguffin_server_lib::utils::effective_permissions(&state, &user).await;
+    assert!(
+        perms.contains(&"view_team".to_string()),
+        "角色权限缺失: {perms:?}"
+    );
+    assert!(
+        perms.contains(&"manage_tags".to_string()),
+        "个人权限缺失: {perms:?}"
+    );
+    assert!(
+        perms.contains(&"manage_posts".to_string()),
+        "成员组权限缺失: {perms:?}"
+    );
+    assert!(!perms.contains(&"access_admin".to_string()));
+    assert!(mcguffin_server_lib::utils::check_permission(&state, &user, "manage_posts").await);
+
+    // /auth/permissions 始终包含 superadmin 通配符。
+    let app = test_router(state.clone());
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/permissions")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_json(res).await;
+    assert_eq!(v["superadmin"], serde_json::json!(["*"]));
+
+    // 已登录的 superadmin 拿到有效权限通配符。
+    let token = create_session(&state, "admin").await;
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/effective-permissions")
+                .header(auth_header(&token).0, auth_header(&token).1)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_json(res).await, serde_json::json!(["*"]));
+}

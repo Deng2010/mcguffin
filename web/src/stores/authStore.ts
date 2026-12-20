@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { apiFetch, getToken, setToken, clearToken } from "../services/api";
 import {
+  fetchEffectivePermissions,
   fetchPermissions,
   logout as authServiceLogout,
 } from "../services/auth.service";
@@ -15,6 +16,8 @@ interface AuthState {
   loading: boolean;
   permMap: Record<string, string[]> | null;
   permMapLoading: boolean;
+  /** 当前用户的有效权限集合（角色 ∪ 个人 ∪ 成员组）。未登录时为 null。 */
+  effectivePermissions: string[] | null;
   login: () => void;
   accountLogin: (
     identifier: string,
@@ -23,6 +26,7 @@ interface AuthState {
   logout: () => void;
   hasPermission: (permission: Permission) => boolean;
   refreshUser: () => Promise<void>;
+  refreshPermissions: () => Promise<void>;
 }
 
 export const useAuthStore = create<AuthState>()((set, get) => ({
@@ -31,6 +35,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   loading: true,
   permMap: null,
   permMapLoading: true,
+  effectivePermissions: null,
 
   login: () => {
     window.location.href = "/api/oauth/authorize";
@@ -53,6 +58,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       if (res.success && res.token) {
         setToken(res.token);
         await get().refreshUser();
+        await get().refreshPermissions();
       }
       return { success: res.success, message: res.message };
     } catch (err) {
@@ -67,7 +73,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       /* ignore — token might be invalid */
     }
     clearToken();
-    set({ user: null, isAuthenticated: false });
+    set({ user: null, isAuthenticated: false, effectivePermissions: null });
   },
 
   refreshUser: async () => {
@@ -85,12 +91,29 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     }
   },
 
-  hasPermission: (permission) => {
-    const { user, permMap, permMapLoading } = get();
-    if (!user) {
-      return permission === "view_showcase";
+  refreshPermissions: async () => {
+    // 角色→权限映射（公开接口，用于未登录/回退场景）
+    try {
+      const map = await fetchPermissions();
+      set({ permMap: map, permMapLoading: false });
+    } catch {
+      set({ permMapLoading: false });
     }
-    if (permMapLoading) {
+    if (!getToken()) {
+      set({ effectivePermissions: null });
+      return;
+    }
+    try {
+      const effective = await fetchEffectivePermissions();
+      set({ effectivePermissions: effective });
+    } catch {
+      set({ effectivePermissions: null });
+    }
+  },
+
+  hasPermission: (permission) => {
+    const { user, permMap, permMapLoading, effectivePermissions } = get();
+    if (!user) {
       return permission === "view_showcase";
     }
     const effectiveRole =
@@ -102,6 +125,18 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
           : user.role === "member" && user.team_status === "joined"
             ? "member"
             : user.role);
+    // 超级管理员始终拥有全部权限：与后端不变量一致，不依赖可配置的角色映射。
+    if (user.role === "superadmin" || effectiveRole === "superadmin") {
+      return true;
+    }
+    // 后端合并后的有效权限（含个人授权与成员组授权）优先。
+    if (effectivePermissions) {
+      if (effectivePermissions.includes("*")) return true;
+      return effectivePermissions.includes(permission);
+    }
+    if (permMapLoading) {
+      return permission === "view_showcase";
+    }
     const map =
       permMap ??
       (defaultRolePermissions as unknown as Record<string, Permission[]>);
@@ -116,14 +151,8 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
 // Call once from App.tsx to kick off async bootstrapping.
 
 export async function initAuth() {
-  // Fetch role→permissions mapping (no auth needed)
-  try {
-    const map = await fetchPermissions();
-    useAuthStore.setState({ permMap: map, permMapLoading: false });
-  } catch {
-    // Fallback to defaults
-    useAuthStore.setState({ permMapLoading: false });
-  }
+  // Fetch role→permissions mapping + the current user's effective permissions.
+  await useAuthStore.getState().refreshPermissions();
   // Refresh user from stored token (if any)
   await useAuthStore.getState().refreshUser();
 }
