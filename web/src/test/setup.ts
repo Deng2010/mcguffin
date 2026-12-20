@@ -1,4 +1,4 @@
-import "@testing-library/jest-dom";
+import "@testing-library/jest-dom/vitest";
 
 // jsdom 未实现 matchMedia，而 themeStore 在初始化时会调用它（读取系统暗色偏好并监听变化）。
 if (typeof window.matchMedia !== "function") {
