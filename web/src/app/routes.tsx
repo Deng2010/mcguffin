@@ -23,6 +23,7 @@ import AdminPluginsPage from "../features/admin/AdminPluginsPage";
 import AdminErrorsPage from "../features/admin/AdminErrorsPage";
 import CommunityPage from "../features/community/CommunityPage";
 import PostDetailPage from "../features/community/PostDetailPage";
+import NotificationDetailPage from "../features/notifications/NotificationDetailPage";
 import NotFoundPage from "../features/notfound/NotFoundPage";
 import AdminInitPage from "../features/admin/AdminInitPage";
 
@@ -81,6 +82,14 @@ export default function AppRoutes() {
           <Route path="/contests/:id" element={<ContestDetailPage />} />
           <Route path="/community" element={<CommunityPage />} />
           <Route path="/post/:id" element={<PostDetailPage />} />
+          <Route
+            path="/notifications/:id"
+            element={
+              <ProtectedRoute>
+                <NotificationDetailPage />
+              </ProtectedRoute>
+            }
+          />
           <Route
             path="/profile"
             element={

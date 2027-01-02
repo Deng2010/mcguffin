@@ -31,7 +31,8 @@ export default function ProtectedRoute({
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
-  if (!hasPermission(requiredPermission)) {
+  // 未指定权限时只要求登录；指定权限时再校验权限。
+  if (requiredPermission && !hasPermission(requiredPermission)) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-100 dark:bg-gray-950">
         <div className="text-center">

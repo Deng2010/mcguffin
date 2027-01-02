@@ -1,8 +1,12 @@
-import type { NotificationResponse } from "../types";
+import type { Notification, NotificationResponse } from "../types";
 import { apiFetch } from "./api";
 
 export async function fetchNotifications(): Promise<NotificationResponse> {
   return apiFetch<NotificationResponse>("/notifications");
+}
+
+export async function fetchNotification(id: string): Promise<Notification> {
+  return apiFetch<Notification>(`/notifications/${encodeURIComponent(id)}`);
 }
 
 export async function markNotificationRead(

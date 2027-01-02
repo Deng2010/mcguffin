@@ -371,7 +371,7 @@ await pluginCreateNotification(
   "user-123",           // 目标用户 ID
   "标题",
   "通知正文",
-  "/plugins/my/page",   // 可选，点击通知跳转的链接
+  "/plugins/my/page",   // 可选，通知详情页中「查看相关页面」的链接
 );
 ```
 

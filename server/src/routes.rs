@@ -27,7 +27,7 @@ use crate::handlers::errors::{
 };
 use crate::handlers::info::{get_difficulties, get_site_info, update_site_description};
 use crate::handlers::notification::{
-    get_notifications, mark_all_notifications_read, mark_notification_read,
+    get_notification, get_notifications, mark_all_notifications_read, mark_notification_read,
 };
 use crate::handlers::plugin::{
     disable_plugin, enable_plugin, get_global_plugin_state, install_plugin_from_url,
@@ -169,6 +169,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/posts/emojis", get(get_discussion_emojis))
         // Notifications
         .route("/notifications", get(get_notifications))
+        .route("/notifications/{id}", get(get_notification))
         .route("/notifications/read/{id}", post(mark_notification_read))
         .route("/notifications/read-all", post(mark_all_notifications_read))
         // Admin config

@@ -1,12 +1,12 @@
 use axum::{
     extract::{Path, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
     Json,
 };
 use chrono::Utc;
 use uuid::Uuid;
 
-use crate::error::{json_error, ErrorCode};
+use crate::error::{http_error, json_error, ErrorCode};
 use crate::state::AppState;
 use crate::types::*;
 use crate::utils::resolve_user;
@@ -20,6 +20,36 @@ struct NotificationRow {
     read: i32,
     created_at: String,
     link: Option<String>,
+}
+
+// ============== Get Notification Detail ==============
+
+/// 获取单条通知详情（仅通知所属用户可以查看）
+pub async fn get_notification(
+    State(state): State<AppState>,
+    Path(notification_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let (user_id, _) = match resolve_user(&state, &headers).await {
+        Some(u) => u,
+        None => return Err(http_error(ErrorCode::AUTH_UNAUTHORIZED, "未登录")),
+    };
+
+    let notification = state
+        .notifications
+        .read()
+        .await
+        .get(&notification_id)
+        .filter(|n| n.user_id == user_id)
+        .cloned();
+
+    match notification {
+        Some(n) => Ok(Json(serde_json::json!(n))),
+        None => Err(http_error(
+            ErrorCode::NOTIFICATION_NOT_FOUND,
+            "通知不存在或无权操作",
+        )),
+    }
 }
 
 // ============== Get Notifications ==============

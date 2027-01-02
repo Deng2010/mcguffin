@@ -17,7 +17,7 @@ import type { Notification } from "./types";
 interface NotificationContextType {
   notifications: Notification[];
   unreadCount: number;
-  refresh: () => void;
+  refresh: () => Promise<void>;
   markRead: (id: string) => Promise<void>;
   markAllRead: () => Promise<void>;
 }
@@ -31,14 +31,14 @@ export function NotificationProvider({
 }) {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // 未读数从通知列表派生，保证标记已读（包括重复点击）后始终一致。
+  const unreadCount = notifications.filter((n) => !n.read).length;
 
   const refresh = useCallback(async () => {
     try {
       const data = await fetchNotifications();
       setNotifications(data.notifications);
-      setUnreadCount(data.unread_count);
     } catch {
       // Silently fail — user might not be authenticated yet
     }
@@ -48,7 +48,6 @@ export function NotificationProvider({
   useEffect(() => {
     if (!isAuthenticated) {
       setNotifications([]);
-      setUnreadCount(0);
       if (intervalRef.current) {
         clearInterval(intervalRef.current);
         intervalRef.current = null;
@@ -70,15 +69,15 @@ export function NotificationProvider({
   const markRead = useCallback(async (id: string) => {
     await markNotificationRead(id);
     setNotifications((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, read: true } : n)),
+      prev.some((n) => n.id === id && !n.read)
+        ? prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+        : prev,
     );
-    setUnreadCount((prev) => Math.max(0, prev - 1));
   }, []);
 
   const markAllRead = useCallback(async () => {
     await markAllNotificationsRead();
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-    setUnreadCount(0);
   }, []);
 
   return (

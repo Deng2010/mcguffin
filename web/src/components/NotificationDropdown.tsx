@@ -43,15 +43,16 @@ export default function NotificationDropdown({
           </div>
         ) : (
           notifications.map((n) => (
-            <div
+            <Link
               key={n.id}
-              className={`px-4 py-3 border-b border-gray-100 dark:border-gray-700/50 cursor-pointer transition-colors ${
+              to={`/notifications/${encodeURIComponent(n.id)}`}
+              className={`block px-4 py-3 border-b border-gray-100 dark:border-gray-700/50 cursor-pointer transition-colors ${
                 n.read
                   ? "hover:bg-gray-50 dark:hover:bg-gray-700/30"
                   : "bg-gray-50 dark:bg-gray-700/20 hover:bg-gray-100 dark:hover:bg-gray-700/40"
               }`}
               onClick={() => {
-                onMarkRead(n.id);
+                if (!n.read) onMarkRead(n.id);
                 onClose();
               }}
             >
@@ -60,13 +61,9 @@ export default function NotificationDropdown({
                   <span className="w-2 h-2 bg-red-500 rounded-full mt-1.5 shrink-0" />
                 )}
                 <div className={`flex-1 min-w-0 ${n.read ? "ml-4" : ""}`}>
-                  <Link
-                    to={n.link || "#"}
-                    className="text-sm font-medium text-gray-800 dark:text-gray-200 hover:underline block"
-                    onClick={() => onClose()}
-                  >
+                  <span className="text-sm font-medium text-gray-800 dark:text-gray-200 hover:underline block break-words">
                     {n.title}
-                  </Link>
+                  </span>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
                     {n.body}
                   </p>
@@ -75,7 +72,7 @@ export default function NotificationDropdown({
                   </p>
                 </div>
               </div>
-            </div>
+            </Link>
           ))
         )}
       </div>

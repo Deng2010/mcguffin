@@ -2836,3 +2836,95 @@ async fn test_permission_union_and_superadmin_invariant() {
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(body_json(res).await, serde_json::json!(["*"]));
 }
+
+/// 单条通知详情：仅通知所属用户可查看（未登录 401，非本人/不存在 404）。
+#[tokio::test]
+async fn test_get_notification_detail_enforces_ownership() {
+    let state = AppState::new().await;
+
+    for id in ["notif-owner", "notif-other"] {
+        let user = member_user(id);
+        state.users.write().await.insert(user.id.clone(), user);
+    }
+
+    let notification_id = format!(
+        "test-notif-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    );
+    state
+        .insert_notification(&Notification {
+            id: notification_id.clone(),
+            user_id: "notif-owner".to_string(),
+            title: "帖子有新回复".to_string(),
+            body: "第一行\n第二行".to_string(),
+            read: false,
+            created_at: chrono::Utc::now(),
+            link: Some("/post/p-1".to_string()),
+        })
+        .await;
+
+    let owner_token = create_session(&state, "notif-owner").await;
+    let other_token = create_session(&state, "notif-other").await;
+    let app = test_router(state.clone());
+    let uri = format!("/api/v1/notifications/{notification_id}");
+
+    // 所属用户可以读取完整内容。
+    let owner_auth = auth_header(&owner_token);
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&uri)
+                .header(owner_auth.0, owner_auth.1)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_json(res).await;
+    assert_eq!(v["id"], notification_id);
+    assert_eq!(v["title"], "帖子有新回复");
+    assert_eq!(v["body"], "第一行\n第二行");
+    assert_eq!(v["read"], false);
+    assert_eq!(v["link"], "/post/p-1");
+
+    // 其他用户不能查看（不泄露通知是否存在）。
+    let other_auth = auth_header(&other_token);
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&uri)
+                .header(other_auth.0, other_auth.1)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let v = body_json(res).await;
+    assert_eq!(v["code"], "NOTIFICATION_NOT_FOUND");
+
+    // 未登录 → 401。
+    let res = app
+        .clone()
+        .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // 不存在的通知 → 404。
+    let owner_auth = auth_header(&owner_token);
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/notifications/no-such-notification")
+                .header(owner_auth.0, owner_auth.1)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
